@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+import asyncio
 from datetime import datetime, timezone
 import math
 from typing import Any, Dict, List, Optional, Tuple
@@ -31,6 +32,11 @@ class BaseRoutingProvider(ABC):
 
 
 class OSRMRoutingProvider(BaseRoutingProvider):
+    MIRROR_BASES = [
+        settings.OSRM_BASE_URL.rstrip("/"),
+        "https://routing.openstreetmap.de/routed-car",
+    ]
+
     async def calculate(
         self,
         origin: Tuple[float, float],
@@ -39,20 +45,41 @@ class OSRMRoutingProvider(BaseRoutingProvider):
     ) -> Dict[str, Any]:
         pts = [origin] + (waypoints or []) + [dest]
         coords_str = ";".join(f"{lng:.6f},{lat:.6f}" for lat, lng in pts)
-        url = f"{settings.OSRM_BASE_URL.rstrip('/')}/route/v1/driving/{coords_str}"
         params = {
             "overview": "full",
             "geometries": "geojson",
             "alternatives": "true" if not waypoints else "false",
         }
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(url, params=params)
-            resp.raise_for_status()
-            data = resp.json()
 
-        routes = data.get("routes") or []
+        last_exc: Optional[Exception] = None
+        data = None
+        used_provider = "osrm"
+
+        for base_url in self.MIRROR_BASES:
+            url = f"{base_url}/route/v1/driving/{coords_str}"
+            for attempt in range(2):
+                try:
+                    async with httpx.AsyncClient(
+                        timeout=10.0,
+                        follow_redirects=True,
+                        headers={"User-Agent": "ResQSwarmAI/1.0"},
+                    ) as client:
+                        resp = await client.get(url, params=params)
+                        resp.raise_for_status()
+                        data = resp.json()
+                    if data.get("routes"):
+                        used_provider = "osrm" if "project-osrm" in base_url else "osrm_mirror"
+                        break
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt == 0:
+                        await asyncio.sleep(0.3)
+            if data and data.get("routes"):
+                break
+
+        routes = (data or {}).get("routes") or []
         if not routes:
-            raise RuntimeError("OSRM returned no feasible routes")
+            raise RuntimeError(f"OSRM returned no feasible routes ({last_exc})")
 
         routing_status.last_success_at = datetime.now(timezone.utc).isoformat()
         routing_status.last_error = None
@@ -65,7 +92,7 @@ class OSRMRoutingProvider(BaseRoutingProvider):
                 "distance_km": round(float(r["distance"]) / 1000.0, 2),
                 "duration_minutes": round(float(r["duration"]) / 60.0, 1),
                 "geometry": r["geometry"],
-                "provider": "osrm",
+                "provider": used_provider,
             })
         return {"primary": parsed_routes[0], "alternatives": parsed_routes[1:]}
 
@@ -89,7 +116,7 @@ class CustomProductionRoutingProvider(BaseRoutingProvider):
             "destination": {"lat": dest[0], "lng": dest[1]},
             "waypoints": [{"lat": w[0], "lng": w[1]} for w in (waypoints or [])],
         }
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
             resp = await client.post(settings.CUSTOM_ROUTING_URL, json=payload, headers=headers)
             resp.raise_for_status()
             data = resp.json()
@@ -108,7 +135,6 @@ def _build_corridor_geometry(
     pts = [origin] + (waypoints or []) + [dest]
     coords = [[lng, lat] for lat, lng in pts]
     dist_km = sum(haversine_km(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]) for i in range(len(pts) - 1))
-    # Road winding factor 1.25x
     road_dist = round(dist_km * 1.25, 2)
     duration_min = round((road_dist / max(speed_kmh, 5.0)) * 60.0, 1)
     return {
@@ -172,7 +198,6 @@ def _compute_detour_waypoint(
     dx = dest[1] - origin[1]
     dy = dest[0] - origin[0]
     norm = math.hypot(dx, dy) or 1.0
-    # Perpendicular unit vector
     px = -dy / norm
     py = dx / norm
     return (round(h_lat + py * radius_deg, 6), round(h_lng + px * radius_deg, 6))
@@ -207,7 +232,6 @@ async def compute_safe_route(
     avoided_zones: List[Dict[str, Any]] = []
 
     if violated:
-        # Try alternative routes from OSRM first
         clean_alt = None
         for alt in alternatives:
             v_alt, _ = check_route_restrictions(alt["geometry"], restrictions, vehicle_type)
@@ -221,7 +245,6 @@ async def compute_safe_route(
             primary = clean_alt
             violated = []
         else:
-            # Generate detour waypoint around first hazard
             detour_wp = _compute_detour_waypoint(origin, dest, violated[0])
             try:
                 if osrm_ok:
@@ -238,7 +261,6 @@ async def compute_safe_route(
             primary = detour_route
             violated = v_detour
 
-    # Safety assessment: NEVER claim an ordinary shortest route is a verified safe route
     if violated:
         safety_status = "BLOCKED"
         requires_human_approval = True
@@ -249,7 +271,6 @@ async def compute_safe_route(
         safety_status = "RESTRICTED_AVOIDED"
         requires_human_approval = False
     else:
-        # Even OSRM public demo routes are UNVERIFIED unless checked against live road authority feed
         safety_status = "UNVERIFIED"
         requires_human_approval = True
 

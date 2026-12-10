@@ -127,6 +127,8 @@ export default function App() {
     }
   };
 
+  const canViewAdmin = user?.role?.name === "SUPER_ADMIN" || user?.role?.name === "EMERGENCY_COORDINATOR";
+
   const refreshAll = useCallback(async () => {
     if (!user) return;
     const [
@@ -165,8 +167,8 @@ export default function App() {
       safeFetch<any[]>("/api/agents/executions", []),
       safeFetch<ApprovalRecord[]>("/api/agents/approvals", []),
       safeFetch<any>("/api/analytics/communications", null),
-      safeFetch<User[]>("/api/auth/users", []),
-      safeFetch<any[]>("/api/auth/audit-logs", []),
+      canViewAdmin ? safeFetch<User[]>("/api/auth/users", []) : Promise.resolve([]),
+      canViewAdmin ? safeFetch<any[]>("/api/auth/audit-logs", []) : Promise.resolve([]),
     ]);
     setOverview(ov);
     setIncidents(inc);
@@ -187,15 +189,19 @@ export default function App() {
     setCommunications(comms);
     setUsersList(usrs);
     setAuditLogs(aud);
-  }, [user]);
+  }, [user, canViewAdmin]);
 
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
 
+  const refreshTimerRef = React.useRef<number | null>(null);
   const { connected: wsConnected } = useWebSocket(Boolean(user), (ev) => {
     setLastLiveEvent(`${ev.event} (${new Date(ev.timestamp).toLocaleTimeString()})`);
-    refreshAll();
+    if (refreshTimerRef.current) window.clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshAll();
+    }, 300);
   });
 
   useEffect(() => {

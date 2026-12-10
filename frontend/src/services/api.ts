@@ -25,7 +25,32 @@ export async function apiRequest<T = any>(
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  const res = await fetch(path, { ...options, headers });
+  let res: Response | null = null;
+  let lastNetworkErr: any = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      res = await fetch(path, { ...options, headers });
+      if (res.status >= 502 && res.status <= 504 && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+        continue;
+      }
+      break;
+    } catch (err) {
+      lastNetworkErr = err;
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+      }
+    }
+  }
+
+  if (!res) {
+    throw new Error(
+      lastNetworkErr?.message
+        ? `Network error contacting server (${lastNetworkErr.message}). Please ensure backend is running.`
+        : "Failed to fetch data from server"
+    );
+  }
+
   if (res.status === 401) {
     setStoredToken(null);
   }

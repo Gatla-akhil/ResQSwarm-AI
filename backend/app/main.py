@@ -5,7 +5,9 @@ from app.api import agents, analytics, auth, deliveries, incidents, inventory, r
 from app.core.config import get_settings
 from app.database.seed import ensure_roles_and_users, seed_scenario
 from app.database.session import Base, SessionLocal, engine
-from app.models.models import EmergencyIncident
+from app.integrations.routing.osrm import OSRMRoutingProvider
+from app.integrations.weather.open_meteo import fetch_open_meteo_weather
+from app.models.models import EmergencyIncident, SystemState
 from app.services.websocket_manager import ws_manager
 
 settings = get_settings()
@@ -13,15 +15,31 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Create tables if not already migrated and seed default demo scenario on first run
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
         ensure_roles_and_users(db)
         if db.query(EmergencyIncident).count() == 0:
             seed_scenario(db, "FLOOD_HYDERABAD")
+        # Sync default app_mode with .env APP_MODE
+        mode_row = db.query(SystemState).filter(SystemState.key == "app_mode").first()
+        if not mode_row:
+            db.add(SystemState(key="app_mode", value={"mode": settings.APP_MODE.lower()}))
+        else:
+            mode_row.value = {"mode": settings.APP_MODE.lower()}
+        db.commit()
     finally:
         db.close()
+
+    # Probe real Open-Meteo & OSRM status cleanly on startup (non-fatal if offline)
+    try:
+        await fetch_open_meteo_weather(17.3850, 78.4867, allow_demo_fallback=False)
+    except Exception:
+        pass
+    try:
+        await OSRMRoutingProvider().calculate((17.4018, 78.5602), (17.3920, 78.5180))
+    except Exception:
+        pass
     yield
 
 
@@ -53,11 +71,21 @@ app.include_router(analytics.router)
 
 @app.get("/api/health")
 def health_check():
+    db = SessionLocal()
+    try:
+        mode_row = db.query(SystemState).filter(SystemState.key == "app_mode").first()
+        eff_mode = (
+            str(mode_row.value.get("mode", settings.APP_MODE)).lower()
+            if (mode_row and isinstance(mode_row.value, dict))
+            else settings.APP_MODE.lower()
+        )
+    finally:
+        db.close()
     return {
         "status": "ok",
         "app": settings.APP_NAME,
-        "mode": settings.APP_MODE,
-        "is_demo_mode": settings.is_demo_mode,
+        "mode": eff_mode,
+        "is_demo_mode": eff_mode == "demo",
     }
 
 
@@ -66,7 +94,6 @@ async def websocket_live(websocket: WebSocket):
     await ws_manager.connect(websocket)
     try:
         while True:
-            # Keep connection alive; clients can also send ping messages
             msg = await websocket.receive_text()
             if msg == "ping":
                 await websocket.send_json({"event": "pong"})

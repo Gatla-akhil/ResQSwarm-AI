@@ -5,8 +5,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, joinedload
 from app.core.permissions import get_current_user, record_audit_log, require_permission
 from app.database.session import get_db
-from app.integrations.weather.open_meteo import fetch_open_meteo_weather, weather_status
-from app.models.models import AffectedArea, EmergencyIncident, ReliefCentre, User
+from app.integrations.maps.nominatim import reverse_geocode
+from app.integrations.weather.open_meteo import (
+    fetch_live_usgs_earthquakes,
+    fetch_open_meteo_weather,
+    weather_status,
+)
+from app.models.models import AffectedArea, EmergencyIncident, ReliefCentre, SystemState, User
 from app.services.translation_service import translate_with_fallback
 from app.services.websocket_manager import ws_manager
 
@@ -123,16 +128,71 @@ def list_relief_centres(
 async def get_live_weather(
     lat: float = 17.3850,
     lng: float = 78.4867,
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    data = await fetch_open_meteo_weather(lat, lng)
+    mode_row = db.query(SystemState).filter(SystemState.key == "app_mode").first()
+    allow_demo = (mode_row.value.get("mode", "demo") == "demo") if (mode_row and isinstance(mode_row.value, dict)) else None
+    data = await fetch_open_meteo_weather(lat, lng, allow_demo_fallback=allow_demo)
+    geo = await reverse_geocode(lat, lng)
     return {
         "weather": data,
+        "location": geo,
         "integration_status": {
             "status": weather_status.status,
             "last_success_at": weather_status.last_success_at,
             "last_error": weather_status.last_error,
         },
+    }
+
+
+@router.post("/sync-live")
+async def sync_live_feeds(
+    ingest_usgs: bool = True,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("incidents:write")),
+):
+    incidents = db.query(EmergencyIncident).filter(EmergencyIncident.status != "CLOSED").all()
+    updated_weather = 0
+    for inc in incidents:
+        w = await fetch_open_meteo_weather(inc.latitude, inc.longitude, allow_demo_fallback=False)
+        if w.get("api_status") == "CONNECTED":
+            inc.weather_snapshot = w
+            updated_weather += 1
+
+    ingested_usgs = []
+    if ingest_usgs:
+        quakes = await fetch_live_usgs_earthquakes(limit=3, min_magnitude=4.8)
+        for q in quakes:
+            code = f"USGS-{str(q['external_id'])[:10].upper()}"
+            if not db.query(EmergencyIncident).filter(EmergencyIncident.incident_code == code).first():
+                new_inc = EmergencyIncident(
+                    incident_code=code,
+                    title=q["title"],
+                    description=f"Live USGS official seismic alert (Magnitude {q['magnitude']}). Source: {q.get('url')}",
+                    disaster_type="EARTHQUAKE",
+                    severity=q["severity"],
+                    status="DETECTED",
+                    latitude=q["latitude"],
+                    longitude=q["longitude"],
+                    affected_population=500,
+                    verification_status="VERIFIED_OFFICIAL",
+                    source="USGS_LIVE_FEED",
+                    required_resources=[
+                        {"item": "First-Aid Kits", "quantity": 100, "unit": "kits", "priority": "CRITICAL"},
+                        {"item": "Drinking Water", "quantity": 1000, "unit": "litres", "priority": "HIGH"},
+                        {"item": "Rescue Equipment", "quantity": 10, "unit": "sets", "priority": "HIGH"},
+                    ],
+                )
+                db.add(new_inc)
+                ingested_usgs.append(code)
+
+    db.commit()
+    await ws_manager.broadcast("incident_update", {"synced": True, "usgs": ingested_usgs})
+    return {
+        "weather_updated_count": updated_weather,
+        "weather_status": weather_status.status,
+        "ingested_usgs_incidents": ingested_usgs,
     }
 
 

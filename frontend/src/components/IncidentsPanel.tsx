@@ -47,9 +47,30 @@ export const IncidentsPanel: React.FC<Props> = ({ language, incidents, onRefresh
   };
 
   const checkLiveWeather = async (lat: number, lng: number) => {
+    setError(null);
     try {
       const res = await apiRequest(`/api/incidents/weather/live?lat=${lat}&lng=${lng}`);
       setWeatherInfo(res);
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const syncLiveFeeds = async () => {
+    setError(null);
+    try {
+      const res = await apiRequest("/api/incidents/sync-live?ingest_usgs=true", { method: "POST" });
+      setWeatherInfo({
+        weather: {
+          provider: "OPEN_METEO + USGS_LIVE_FEED",
+          api_status: res.weather_status,
+          temperature_c: "Synced",
+          rainfall_mm_hr: `${res.weather_updated_count} updated`,
+          wind_kmh: `${(res.ingested_usgs_incidents || []).length} USGS alerts`,
+          is_simulated: false,
+        },
+      });
+      await onRefresh();
     } catch (err: any) {
       setError(err.message);
     }
@@ -104,7 +125,14 @@ export const IncidentsPanel: React.FC<Props> = ({ language, incidents, onRefresh
       )}
 
       <div className="card">
-        <div className="card-title"><AlertTriangle size={15} /> {t("nav_incidents")} ({incidents.length})</div>
+        <div className="card-title">
+          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <AlertTriangle size={15} /> {t("nav_incidents")} ({incidents.length})
+          </span>
+          <button className="btn btn-primary btn-sm" onClick={syncLiveFeeds}>
+            <CloudRain size={13} /> Sync Live Weather & USGS Alerts
+          </button>
+        </div>
         <div className="table-wrap">
           <table>
             <thead>
