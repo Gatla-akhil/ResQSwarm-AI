@@ -28,6 +28,31 @@ export const SupplierPanel: React.FC<Props> = ({
     contact_phone: "",
     lead_time_hours: 4,
   });
+  const [prodForm, setProdForm] = useState({
+    supplier_id: suppliers[0]?.id || 1,
+    item_name: "Drinking Water",
+    category: "WATER",
+    unit: "litres",
+    available_quantity: 1000,
+    unit_price: 15,
+    lead_time_hours: 3,
+  });
+
+  const handleAddProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const sid = Number(prodForm.supplier_id || suppliers[0]?.id);
+    if (!sid) return;
+    try {
+      await apiRequest(`/api/suppliers/${sid}/products`, {
+        method: "POST",
+        body: JSON.stringify(prodForm),
+      });
+      await onRefresh();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,6 +111,21 @@ export const SupplierPanel: React.FC<Props> = ({
           <input className="input" type="number" min="1" placeholder="Lead Time (hrs)" value={supForm.lead_time_hours} onChange={(e) => setSupForm({ ...supForm, lead_time_hours: Number(e.target.value) })} />
         </div>
         <button className="btn btn-primary" type="submit">{t("registerSupplier")}</button>
+      </form>
+
+      <form className="card" onSubmit={handleAddProduct}>
+        <div className="card-title"><Plus size={15} /> Add Product to Supplier Catalogue</div>
+        <div className="form-grid">
+          <select className="select" value={prodForm.supplier_id || suppliers[0]?.id || ""} onChange={(e) => setProdForm({ ...prodForm, supplier_id: Number(e.target.value) })}>
+            {suppliers.map((s) => <option key={s.id} value={s.id}>{s.code} — {s.name}</option>)}
+          </select>
+          <input className="input" placeholder="Item Name" value={prodForm.item_name} onChange={(e) => setProdForm({ ...prodForm, item_name: e.target.value })} required />
+          <input className="input" placeholder="Category" value={prodForm.category} onChange={(e) => setProdForm({ ...prodForm, category: e.target.value })} required />
+          <input className="input" placeholder="Unit" value={prodForm.unit} onChange={(e) => setProdForm({ ...prodForm, unit: e.target.value })} required />
+          <input className="input" type="number" min="1" placeholder="Available Qty" value={prodForm.available_quantity} onChange={(e) => setProdForm({ ...prodForm, available_quantity: Number(e.target.value) })} required />
+          <input className="input" type="number" min="1" step="0.5" placeholder="Unit Price (INR)" value={prodForm.unit_price} onChange={(e) => setProdForm({ ...prodForm, unit_price: Number(e.target.value) })} required />
+        </div>
+        <button className="btn btn-primary" type="submit">Add Product</button>
       </form>
 
       <div className="card">

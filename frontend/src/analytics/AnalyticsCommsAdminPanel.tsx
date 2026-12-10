@@ -107,6 +107,19 @@ export const AnalyticsCommsAdminPanel: React.FC<Props> = ({
     }
   };
 
+  const handleModeSwitch = async (nextMode: "demo" | "live") => {
+    setError(null);
+    try {
+      await apiRequest("/api/analytics/mode", {
+        method: "POST",
+        body: JSON.stringify({ mode: nextMode }),
+      });
+      await onRefresh();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
   if (mode === "analytics") {
     const charts = overview?.charts || {};
     return (
@@ -273,7 +286,7 @@ export const AnalyticsCommsAdminPanel: React.FC<Props> = ({
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {error && <div className="alert-banner alert-error">{error}</div>}
       <div className="card">
-        <div className="card-title">{t("nav_settings")} — Interface & Language Preferences</div>
+        <div className="card-title">{t("nav_settings")} — Interface, Mode & Language Preferences</div>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
           <button className="btn" onClick={onToggleTheme}>
             <SunMoon size={15} /> {t("themeToggle")} ({theme.toUpperCase()})
@@ -281,6 +294,18 @@ export const AnalyticsCommsAdminPanel: React.FC<Props> = ({
           <select className="select" style={{ width: 220 }} value={language} onChange={(e) => onLanguageChange(e.target.value as LanguageCode)}>
             {Object.entries(LANGUAGE_NAMES).map(([c, n]) => <option key={c} value={c}>{n}</option>)}
           </select>
+          <button
+            className={`btn ${overview?.is_demo_mode ? "btn-primary" : ""}`}
+            onClick={() => handleModeSwitch("demo")}
+          >
+            {t("demoBadge")}
+          </button>
+          <button
+            className={`btn ${!overview?.is_demo_mode ? "btn-success" : ""}`}
+            onClick={() => handleModeSwitch("live")}
+          >
+            {t("liveBadge")}
+          </button>
         </div>
       </div>
 

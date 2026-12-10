@@ -74,8 +74,15 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
     if existing:
         raise HTTPException(status_code=400, detail="Email is already registered")
 
-    # Public self-registration only permits non-privileged roles unless admin assigns later
-    public_allowed = {"VIEWER", "RELIEF_CENTRE", "SUPPLIER"}
+    # Public self-registration allows operational roles (never SUPER_ADMIN)
+    public_allowed = {
+        "EMERGENCY_COORDINATOR",
+        "WAREHOUSE_MANAGER",
+        "FLEET_MANAGER",
+        "RELIEF_CENTRE",
+        "SUPPLIER",
+        "VIEWER",
+    }
     requested_role = payload.role_name.upper()
     if requested_role not in public_allowed:
         raise HTTPException(

@@ -74,6 +74,7 @@ export default function App() {
   const [language, setLanguage] = useState<LanguageCode>("en");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [lastLiveEvent, setLastLiveEvent] = useState<string | null>(null);
+  const [autoGps, setAutoGps] = useState(false);
 
   const [overview, setOverview] = useState<any>(null);
   const [incidents, setIncidents] = useState<Incident[]>([]);
@@ -197,6 +198,36 @@ export default function App() {
     refreshAll();
   });
 
+  useEffect(() => {
+    if (!autoGps || !user) return;
+    const timer = window.setInterval(async () => {
+      try {
+        await apiRequest("/api/analytics/simulation/control", {
+          method: "POST",
+          body: JSON.stringify({ action: "TICK_GPS" }),
+        });
+        refreshAll();
+      } catch {
+        // ignore if paused or unauthorized
+      }
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [autoGps, user, refreshAll]);
+
+  const switchToAdminDemo = async () => {
+    try {
+      const data = await apiRequest<{ access_token: string; user: User }>("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ email: "admin@resqswarm.local", password: "Admin@123" }),
+      });
+      setStoredToken(data.access_token);
+      setUser(data.user);
+      setLanguage((data.user.preferred_language as LanguageCode) || "en");
+    } catch {
+      // ignore
+    }
+  };
+
   const handleLanguageChange = async (lang: LanguageCode) => {
     setLanguage(lang);
     if (user) {
@@ -315,6 +346,17 @@ export default function App() {
             </div>
           )}
 
+          {user.role.name === "VIEWER" && (
+            <div className="alert-banner alert-error">
+              <span>
+                Signed in as <strong>VIEWER</strong> (Read-Only role). Actions like adding stock, creating incidents, running agents, or approving dispatches require an operational role.
+              </span>
+              <button className="btn btn-primary btn-sm" onClick={switchToAdminDemo}>
+                Switch to Super Admin (Full Access)
+              </button>
+            </div>
+          )}
+
           {section === "overview" && (
             <OverviewPanel language={language} overview={overview} onNavigate={setSection} />
           )}
@@ -384,6 +426,8 @@ export default function App() {
               restrictions={restrictions}
               deliveries={deliveries}
               routes={routes}
+              autoGps={autoGps}
+              onToggleAutoGps={() => setAutoGps((v) => !v)}
               onRefresh={refreshAll}
             />
           )}

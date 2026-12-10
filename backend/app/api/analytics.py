@@ -55,6 +55,17 @@ class SimulationControlRequest(BaseModel):
     weather_override: Optional[Dict[str, Any]] = None
 
 
+class ModeSwitchRequest(BaseModel):
+    mode: str = Field(pattern="^(demo|live|DEMO|LIVE)$")
+
+
+def get_effective_mode(db: Session) -> str:
+    mode_row = db.query(SystemState).filter(SystemState.key == "app_mode").first()
+    if mode_row and isinstance(mode_row.value, dict) and mode_row.value.get("mode"):
+        return str(mode_row.value["mode"]).lower()
+    return settings.APP_MODE.lower()
+
+
 @router.get("/overview")
 def get_overview_analytics(
     db: Session = Depends(get_db),
@@ -104,10 +115,11 @@ def get_overview_analytics(
         consumed_by_type[t.transaction_type] = round(consumed_by_type.get(t.transaction_type, 0.0) + t.quantity, 1)
 
     sim_row = db.query(SystemState).filter(SystemState.key == "simulation").first()
+    eff_mode = get_effective_mode(db)
 
     return {
-        "mode": settings.APP_MODE.upper(),
-        "is_demo_mode": settings.is_demo_mode,
+        "mode": eff_mode.upper(),
+        "is_demo_mode": eff_mode == "demo",
         "simulation": sim_row.value if sim_row else {"active_scenario": "FLOOD_HYDERABAD", "status": "RUNNING", "tick": 0},
         "kpis": {
             "active_emergencies": len(active_incidents),
@@ -227,12 +239,39 @@ def get_simulation_state(
 ):
     sim_row = db.query(SystemState).filter(SystemState.key == "simulation").first()
     weather_row = db.query(SystemState).filter(SystemState.key == "weather_override").first()
+    eff_mode = get_effective_mode(db)
     return {
-        "mode": settings.APP_MODE,
-        "is_demo_mode": settings.is_demo_mode,
+        "mode": eff_mode,
+        "is_demo_mode": eff_mode == "demo",
         "simulation": sim_row.value if sim_row else {"active_scenario": "FLOOD_HYDERABAD", "status": "RUNNING", "tick": 0},
         "weather_override": weather_row.value if weather_row else None,
     }
+
+
+@router.post("/mode")
+async def switch_runtime_mode(
+    payload: ModeSwitchRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("simulation:control")),
+):
+    new_mode = payload.mode.lower()
+    row = db.query(SystemState).filter(SystemState.key == "app_mode").first()
+    if row:
+        row.value = {"mode": new_mode}
+    else:
+        db.add(SystemState(key="app_mode", value={"mode": new_mode}))
+    record_audit_log(
+        db,
+        user=current_user,
+        action="APP_MODE_CHANGED",
+        resource_type="system",
+        details={"mode": new_mode},
+        request=request,
+    )
+    db.commit()
+    await ws_manager.broadcast("mode_changed", {"mode": new_mode})
+    return {"mode": new_mode.upper(), "is_demo_mode": new_mode == "demo"}
 
 
 @router.post("/simulation/control")

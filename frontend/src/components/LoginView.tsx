@@ -24,7 +24,7 @@ export const LoginView: React.FC<Props> = ({ language, onLanguageChange, onAuthe
   const [email, setEmail] = useState("admin@resqswarm.local");
   const [password, setPassword] = useState("Admin@123");
   const [fullName, setFullName] = useState("");
-  const [roleName, setRoleName] = useState("VIEWER");
+  const [roleName, setRoleName] = useState("EMERGENCY_COORDINATOR");
   const [mode, setMode] = useState<"login" | "register">("login");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -112,9 +112,12 @@ export const LoginView: React.FC<Props> = ({ language, onLanguageChange, onAuthe
                 required
               />
               <select className="select" value={roleName} onChange={(e) => setRoleName(e.target.value)}>
-                <option value="VIEWER">VIEWER</option>
-                <option value="RELIEF_CENTRE">RELIEF_CENTRE</option>
-                <option value="SUPPLIER">SUPPLIER</option>
+                <option value="EMERGENCY_COORDINATOR">EMERGENCY_COORDINATOR (Full Operations)</option>
+                <option value="WAREHOUSE_MANAGER">WAREHOUSE_MANAGER (Inventory & Stock)</option>
+                <option value="FLEET_MANAGER">FLEET_MANAGER (Vehicles & Routes)</option>
+                <option value="RELIEF_CENTRE">RELIEF_CENTRE (Requests & Delivery Confirm)</option>
+                <option value="SUPPLIER">SUPPLIER (Catalogue & PO Confirm)</option>
+                <option value="VIEWER">VIEWER (Read-Only)</option>
               </select>
             </>
           )}

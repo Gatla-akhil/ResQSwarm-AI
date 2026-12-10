@@ -22,6 +22,8 @@ interface Props {
   restrictions: RoadRestriction[];
   deliveries: DeliveryOrder[];
   routes: any[];
+  autoGps?: boolean;
+  onToggleAutoGps?: () => void;
   onRefresh: () => Promise<void>;
 }
 
@@ -35,6 +37,8 @@ export const DeliveriesAndRoutesPanel: React.FC<Props> = ({
   restrictions,
   deliveries,
   routes,
+  autoGps = false,
+  onToggleAutoGps,
   onRefresh,
 }) => {
   const t = (k: string) => translate(language, k);
@@ -142,6 +146,19 @@ export const DeliveriesAndRoutesPanel: React.FC<Props> = ({
           condition: "GOOD",
           notes: "Delivered and verified",
         }),
+      });
+      await onRefresh();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const handleApproveDispatch = async (approvalId: number) => {
+    setError(null);
+    try {
+      await apiRequest(`/api/agents/approvals/${approvalId}/decide`, {
+        method: "POST",
+        body: JSON.stringify({ decision: "APPROVED", reason: "Approved from Relief Orders view" }),
       });
       await onRefresh();
     } catch (err: any) {
@@ -286,9 +303,16 @@ export const DeliveriesAndRoutesPanel: React.FC<Props> = ({
               Advance simulated GPS vehicles along their safe routes and record Proof of Delivery at Relief Centres.
             </div>
           </div>
-          <button className="btn btn-primary" onClick={handleTickGps}>
-            <Navigation size={14} /> {t("tickGps")}
-          </button>
+          <div style={{ display: "flex", gap: 8 }}>
+            {onToggleAutoGps && (
+              <button className={`btn ${autoGps ? "btn-success" : ""}`} onClick={onToggleAutoGps}>
+                {autoGps ? "Auto-GPS: ON (4s)" : "Auto-GPS: OFF"}
+              </button>
+            )}
+            <button className="btn btn-primary" onClick={handleTickGps}>
+              <Navigation size={14} /> {t("tickGps")}
+            </button>
+          </div>
         </div>
       )}
 
@@ -350,6 +374,10 @@ export const DeliveriesAndRoutesPanel: React.FC<Props> = ({
                       <span style={{ fontSize: 11, color: "#4ade80" }}>
                         Signed by {d.proof_of_delivery.received_by}
                       </span>
+                    ) : d.status === "PENDING_APPROVAL" && d.approval_id ? (
+                      <button className="btn btn-success btn-sm" onClick={() => handleApproveDispatch(d.approval_id!)}>
+                        <CheckCircle2 size={12} /> Approve & Dispatch
+                      </button>
                     ) : (
                       <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>Awaiting Approval</span>
                     )}

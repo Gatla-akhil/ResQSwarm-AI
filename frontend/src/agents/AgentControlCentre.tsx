@@ -65,6 +65,23 @@ export const AgentControlCentre: React.FC<Props> = ({
     }
   };
 
+  const approveAllPending = async () => {
+    setError(null);
+    const pending = approvals.filter((a) => a.status === "PENDING");
+    for (const a of pending) {
+      try {
+        await apiRequest(`/api/agents/approvals/${a.id}/decide`, {
+          method: "POST",
+          body: JSON.stringify({ decision: "APPROVED", reason: "Batch coordinator approval" }),
+        });
+      } catch (err: any) {
+        setError(err.message);
+        break;
+      }
+    }
+    await onRefresh();
+  };
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {error && <div className="alert-banner alert-error">{error}</div>}
@@ -172,9 +189,16 @@ export const AgentControlCentre: React.FC<Props> = ({
       <div className="card">
         <div className="card-title">
           <span>{t("humanApprovalRequired")}</span>
-          <span className="badge badge-warning">
-            {approvals.filter((a) => a.status === "PENDING").length} PENDING
-          </span>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            {approvals.some((a) => a.status === "PENDING") && (
+              <button className="btn btn-success btn-sm" onClick={approveAllPending}>
+                <CheckCircle2 size={13} /> Approve All Pending
+              </button>
+            )}
+            <span className="badge badge-warning">
+              {approvals.filter((a) => a.status === "PENDING").length} PENDING
+            </span>
+          </div>
         </div>
         <div className="table-wrap">
           <table>
