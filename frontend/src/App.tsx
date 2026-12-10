@@ -196,7 +196,7 @@ export default function App() {
   }, [refreshAll]);
 
   const refreshTimerRef = React.useRef<number | null>(null);
-  const { connected: wsConnected } = useWebSocket(Boolean(user), (ev) => {
+  const { connected: wsConnected, pollingMode } = useWebSocket(Boolean(user), (ev) => {
     setLastLiveEvent(`${ev.event} (${new Date(ev.timestamp).toLocaleTimeString()})`);
     if (refreshTimerRef.current) window.clearTimeout(refreshTimerRef.current);
     refreshTimerRef.current = window.setTimeout(() => {
@@ -299,9 +299,9 @@ export default function App() {
             <span className={`badge ${overview?.is_demo_mode ? "badge-warning" : "badge-ok"}`}>
               {overview?.is_demo_mode ? t("demoBadge") : t("liveBadge")}
             </span>
-            <span className={`badge ${wsConnected ? "badge-ok" : "badge-muted"}`}>
-              {wsConnected ? <Wifi size={12} /> : <WifiOff size={12} />}
-              {wsConnected ? t("wsLive") : t("wsOffline")}
+            <span className={`badge ${wsConnected || pollingMode ? "badge-ok" : "badge-muted"}`}>
+              {wsConnected || pollingMode ? <Wifi size={12} /> : <WifiOff size={12} />}
+              {wsConnected ? t("wsLive") : pollingMode ? "Live Sync" : t("wsOffline")}
             </span>
             {lastLiveEvent && (
               <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>Last Event: {lastLiveEvent}</span>

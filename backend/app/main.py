@@ -1,5 +1,7 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+import os
+import threading
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from app.api import agents, analytics, auth, deliveries, incidents, inventory, routes, suppliers, vehicles
 from app.core.config import get_settings
@@ -11,35 +13,48 @@ from app.models.models import EmergencyIncident, SystemState
 from app.services.websocket_manager import ws_manager
 
 settings = get_settings()
+_init_lock = threading.Lock()
+_db_initialized = False
+
+
+def ensure_db_initialized() -> None:
+    global _db_initialized
+    if _db_initialized:
+        return
+    with _init_lock:
+        if _db_initialized:
+            return
+        Base.metadata.create_all(bind=engine)
+        db = SessionLocal()
+        try:
+            ensure_roles_and_users(db)
+            if db.query(EmergencyIncident).count() == 0:
+                seed_scenario(db, "FLOOD_HYDERABAD")
+            mode_row = db.query(SystemState).filter(SystemState.key == "app_mode").first()
+            if not mode_row:
+                db.add(SystemState(key="app_mode", value={"mode": settings.APP_MODE.lower()}))
+            else:
+                mode_row.value = {"mode": settings.APP_MODE.lower()}
+            db.commit()
+            _db_initialized = True
+        finally:
+            db.close()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
-    try:
-        ensure_roles_and_users(db)
-        if db.query(EmergencyIncident).count() == 0:
-            seed_scenario(db, "FLOOD_HYDERABAD")
-        # Sync default app_mode with .env APP_MODE
-        mode_row = db.query(SystemState).filter(SystemState.key == "app_mode").first()
-        if not mode_row:
-            db.add(SystemState(key="app_mode", value={"mode": settings.APP_MODE.lower()}))
-        else:
-            mode_row.value = {"mode": settings.APP_MODE.lower()}
-        db.commit()
-    finally:
-        db.close()
+    ensure_db_initialized()
 
-    # Probe real Open-Meteo & OSRM status cleanly on startup (non-fatal if offline)
-    try:
-        await fetch_open_meteo_weather(17.3850, 78.4867, allow_demo_fallback=False)
-    except Exception:
-        pass
-    try:
-        await OSRMRoutingProvider().calculate((17.4018, 78.5602), (17.3920, 78.5180))
-    except Exception:
-        pass
+    # Probe real Open-Meteo & OSRM status cleanly on startup (skip on serverless cold starts)
+    if not os.getenv("VERCEL"):
+        try:
+            await fetch_open_meteo_weather(17.3850, 78.4867, allow_demo_fallback=False)
+        except Exception:
+            pass
+        try:
+            await OSRMRoutingProvider().calculate((17.4018, 78.5602), (17.3920, 78.5180))
+        except Exception:
+            pass
     yield
 
 
@@ -47,6 +62,9 @@ app = FastAPI(
     title=settings.APP_NAME,
     version="1.0.0",
     description="ResQSwarm AI — Autonomous Emergency Response & Supply Chain Logistics Multi-Agent System",
+    docs_url="/api/docs",
+    redoc_url="/api/redoc",
+    openapi_url="/api/openapi.json",
     lifespan=lifespan,
 )
 
@@ -57,6 +75,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def _ensure_serverless_db(request: Request, call_next):
+    ensure_db_initialized()
+    return await call_next(request)
+
 
 app.include_router(auth.router)
 app.include_router(incidents.router)
@@ -71,6 +96,7 @@ app.include_router(analytics.router)
 
 @app.get("/api/health")
 def health_check():
+    ensure_db_initialized()
     db = SessionLocal()
     try:
         mode_row = db.query(SystemState).filter(SystemState.key == "app_mode").first()

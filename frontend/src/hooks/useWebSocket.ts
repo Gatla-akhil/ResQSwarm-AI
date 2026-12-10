@@ -8,15 +8,44 @@ export interface LiveEvent {
 
 export function useWebSocket(enabled: boolean, onEvent: (ev: LiveEvent) => void) {
   const [connected, setConnected] = useState(false);
+  const [pollingMode, setPollingMode] = useState(false);
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
 
   useEffect(() => {
     if (!enabled) return;
+
+    const isLocalHost =
+      window.location.hostname === "localhost" ||
+      window.location.hostname === "127.0.0.1";
+
     let ws: WebSocket | null = null;
     let reconnectTimer: number | undefined;
     let pingTimer: number | undefined;
+    let pollTimer: number | undefined;
     let disposed = false;
+    let retryAttempt = 0;
+
+    const startPollingFallback = () => {
+      if (pollTimer || disposed) return;
+      setPollingMode(true);
+      pollTimer = window.setInterval(() => {
+        onEventRef.current({
+          event: "http_sync",
+          timestamp: new Date().toISOString(),
+          data: {},
+        });
+      }, 15000);
+    };
+
+    if (!isLocalHost) {
+      // On Vercel serverless deployments, persistent WebSockets are unavailable; use clean HTTP sync
+      startPollingFallback();
+      return () => {
+        disposed = true;
+        if (pollTimer) window.clearInterval(pollTimer);
+      };
+    }
 
     const connect = () => {
       if (disposed) return;
@@ -25,7 +54,9 @@ export function useWebSocket(enabled: boolean, onEvent: (ev: LiveEvent) => void)
       ws = new WebSocket(url);
 
       ws.onopen = () => {
+        retryAttempt = 0;
         setConnected(true);
+        setPollingMode(false);
         pingTimer = window.setInterval(() => {
           if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send("ping");
@@ -48,7 +79,12 @@ export function useWebSocket(enabled: boolean, onEvent: (ev: LiveEvent) => void)
         setConnected(false);
         if (pingTimer) window.clearInterval(pingTimer);
         if (!disposed) {
-          reconnectTimer = window.setTimeout(connect, 3000);
+          if (retryAttempt >= 2) {
+            startPollingFallback();
+          }
+          const delayMs = Math.min(30000, 3000 * Math.pow(2, retryAttempt));
+          retryAttempt += 1;
+          reconnectTimer = window.setTimeout(connect, delayMs);
         }
       };
     };
@@ -59,9 +95,10 @@ export function useWebSocket(enabled: boolean, onEvent: (ev: LiveEvent) => void)
       disposed = true;
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       if (pingTimer) window.clearInterval(pingTimer);
+      if (pollTimer) window.clearInterval(pollTimer);
       if (ws) ws.close();
     };
   }, [enabled]);
 
-  return { connected };
+  return { connected, pollingMode };
 }

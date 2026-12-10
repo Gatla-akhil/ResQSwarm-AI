@@ -1,13 +1,15 @@
 from functools import lru_cache
+import os
 from typing import List
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     APP_NAME: str = "ResQSwarm AI"
-    APP_ENV: str = "development"
-    APP_MODE: str = "demo"  # demo | live
-    DEBUG: bool = True
+    APP_ENV: str = "production"
+    APP_MODE: str = "live"  # demo | live
+    DEBUG: bool = False
 
     SECRET_KEY: str = "dev-resqswarm-change-me-in-production-min-32-chars"
     ALGORITHM: str = "HS256"
@@ -61,9 +63,23 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    @model_validator(mode="after")
+    def _configure_vercel_defaults(self):
+        # Vercel serverless filesystem is read-only outside /tmp
+        if os.getenv("VERCEL") and self.DATABASE_URL == "sqlite:///./resqswarm.db":
+            self.DATABASE_URL = "sqlite:////tmp/resqswarm.db"
+        return self
+
     @property
     def cors_origin_list(self) -> List[str]:
-        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+        origins = [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+        for env_key in ("VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+            host = os.getenv(env_key, "").strip()
+            if host:
+                url = host if host.startswith("http") else f"https://{host}"
+                if url not in origins:
+                    origins.append(url)
+        return origins
 
     @property
     def is_demo_mode(self) -> bool:

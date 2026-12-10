@@ -1,6 +1,11 @@
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
-from ortools.linear_solver import pywraplp
+try:
+    from ortools.linear_solver import pywraplp
+    HAS_ORTOOLS = True
+except ImportError:
+    pywraplp = None
+    HAS_ORTOOLS = False
 from sqlalchemy.orm import Session
 from app.database.session import haversine_km
 from app.models.models import (
@@ -142,65 +147,107 @@ def run_deterministic_allocation(
     item_summaries: List[Dict[str, Any]] = []
     shortages: List[Dict[str, Any]] = []
 
+    solver_name = "OR-Tools GLOP" if HAS_ORTOOLS else "Deterministic Priority Allocator"
+
     for item_name, total_req in requested_items.items():
         wh_stocks = [i for i in valid_inv if i.item_name.lower() == item_name.lower() and i.quantity_available > 0]
-        solver = pywraplp.Solver.CreateSolver("GLOP")
-        if not solver:
-            raise RuntimeError("Failed to initialize OR-Tools GLOP solver")
+        total_allocated = 0.0
 
-        vars_map: Dict[Tuple[int, int], Any] = {}
-        objective = solver.Objective()
+        if HAS_ORTOOLS:
+            solver = pywraplp.Solver.CreateSolver("GLOP")
+            if not solver:
+                raise RuntimeError("Failed to initialize OR-Tools GLOP solver")
 
-        for inv in wh_stocks:
-            wh = warehouses[inv.warehouse_id]
+            vars_map: Dict[Tuple[int, int], Any] = {}
+            objective = solver.Objective()
+
+            for inv in wh_stocks:
+                wh = warehouses[inv.warehouse_id]
+                for dn in demand_nodes:
+                    req_qty = sum(
+                        float(s["quantity"]) for s in dn["supplies"] if s["item"].lower() == item_name.lower()
+                    )
+                    if req_qty <= 0:
+                        continue
+                    v = solver.NumVar(0.0, min(inv.quantity_available, req_qty), f"x_{inv.id}_{dn['idx']}")
+                    vars_map[(inv.id, dn["idx"])] = (v, inv, wh, dn)
+                    dist = haversine_km(wh.latitude, wh.longitude, dn["latitude"], dn["longitude"])
+                    p_weight = PRIORITY_WEIGHTS.get(dn["priority"], 30.0) + (dn["population"] / 1000.0)
+                    objective.SetCoefficient(v, p_weight - (0.005 * dist))
+
+            objective.SetMaximization()
+
+            for inv in wh_stocks:
+                ct = solver.Constraint(0.0, float(inv.quantity_available), f"sup_{inv.id}")
+                for (iid, _), (v, _, _, _) in vars_map.items():
+                    if iid == inv.id:
+                        ct.SetCoefficient(v, 1.0)
+
             for dn in demand_nodes:
+                req_qty = sum(
+                    float(s["quantity"]) for s in dn["supplies"] if s["item"].lower() == item_name.lower()
+                )
+                if req_qty > 0:
+                    ct = solver.Constraint(0.0, req_qty, f"dem_{dn['idx']}")
+                    for (_, didx), (v, _, _, _) in vars_map.items():
+                        if didx == dn["idx"]:
+                            ct.SetCoefficient(v, 1.0)
+
+            status = solver.Solve()
+            if status in (pywraplp.Solver.OPTIMAL, pywraplp.Solver.FEASIBLE):
+                for (iid, didx), (v, inv, wh, dn) in vars_map.items():
+                    qty = round(float(v.solution_value()), 2)
+                    if qty > 0.01:
+                        total_allocated += qty
+                        pair = (wh.id, dn["idx"])
+                        allocations_by_pair.setdefault(pair, []).append({
+                            "inventory_item_id": inv.id,
+                            "item_name": inv.item_name,
+                            "quantity": qty,
+                            "unit": inv.unit,
+                            "weight_kg": round(qty * inv.unit_weight_kg, 2),
+                        })
+        else:
+            # Deterministic priority-weighted & distance-ranked constraint allocator fallback
+            remaining_stock = {inv.id: float(inv.quantity_available) for inv in wh_stocks}
+            prioritized_nodes = sorted(
+                demand_nodes,
+                key=lambda dn: PRIORITY_WEIGHTS.get(dn["priority"], 30.0) + (dn["population"] / 1000.0),
+                reverse=True,
+            )
+            for dn in prioritized_nodes:
                 req_qty = sum(
                     float(s["quantity"]) for s in dn["supplies"] if s["item"].lower() == item_name.lower()
                 )
                 if req_qty <= 0:
                     continue
-                v = solver.NumVar(0.0, min(inv.quantity_available, req_qty), f"x_{inv.id}_{dn['idx']}")
-                vars_map[(inv.id, dn["idx"])] = (v, inv, wh, dn)
-                dist = haversine_km(wh.latitude, wh.longitude, dn["latitude"], dn["longitude"])
-                p_weight = PRIORITY_WEIGHTS.get(dn["priority"], 30.0) + (dn["population"] / 1000.0)
-                # Maximize priority-weighted fulfillment minus tiny distance tie-breaker
-                objective.SetCoefficient(v, p_weight - (0.005 * dist))
-
-        objective.SetMaximization()
-
-        # Supply constraints per inventory record
-        for inv in wh_stocks:
-            ct = solver.Constraint(0.0, float(inv.quantity_available), f"sup_{inv.id}")
-            for (iid, _), (v, _, _, _) in vars_map.items():
-                if iid == inv.id:
-                    ct.SetCoefficient(v, 1.0)
-
-        # Demand constraints per demand node
-        for dn in demand_nodes:
-            req_qty = sum(
-                float(s["quantity"]) for s in dn["supplies"] if s["item"].lower() == item_name.lower()
-            )
-            if req_qty > 0:
-                ct = solver.Constraint(0.0, req_qty, f"dem_{dn['idx']}")
-                for (_, didx), (v, _, _, _) in vars_map.items():
-                    if didx == dn["idx"]:
-                        ct.SetCoefficient(v, 1.0)
-
-        status = solver.Solve()
-        total_allocated = 0.0
-        if status in (pywraplp.Solver.OPTIMAL, pywraplp.Solver.FEASIBLE):
-            for (iid, didx), (v, inv, wh, dn) in vars_map.items():
-                qty = round(float(v.solution_value()), 2)
-                if qty > 0.01:
-                    total_allocated += qty
-                    pair = (wh.id, dn["idx"])
-                    allocations_by_pair.setdefault(pair, []).append({
-                        "inventory_item_id": inv.id,
-                        "item_name": inv.item_name,
-                        "quantity": qty,
-                        "unit": inv.unit,
-                        "weight_kg": round(qty * inv.unit_weight_kg, 2),
-                    })
+                ranked_wh = sorted(
+                    wh_stocks,
+                    key=lambda inv: haversine_km(
+                        warehouses[inv.warehouse_id].latitude,
+                        warehouses[inv.warehouse_id].longitude,
+                        dn["latitude"],
+                        dn["longitude"],
+                    ),
+                )
+                need = req_qty
+                for inv in ranked_wh:
+                    avail = remaining_stock.get(inv.id, 0.0)
+                    if avail <= 0 or need <= 0:
+                        continue
+                    qty = round(min(avail, need), 2)
+                    if qty > 0.01:
+                        remaining_stock[inv.id] = round(avail - qty, 2)
+                        need = round(need - qty, 2)
+                        total_allocated += qty
+                        pair = (inv.warehouse_id, dn["idx"])
+                        allocations_by_pair.setdefault(pair, []).append({
+                            "inventory_item_id": inv.id,
+                            "item_name": inv.item_name,
+                            "quantity": qty,
+                            "unit": inv.unit,
+                            "weight_kg": round(qty * inv.unit_weight_kg, 2),
+                        })
 
         shortage = round(max(0.0, total_req - total_allocated), 2)
         item_summaries.append({
@@ -359,7 +406,7 @@ def run_deterministic_allocation(
         })
 
     return {
-        "solver": "OR-Tools GLOP",
+        "solver": solver_name,
         "item_summaries": item_summaries,
         "shortages": shortages,
         "supplier_procurement_plans": supplier_plans,
